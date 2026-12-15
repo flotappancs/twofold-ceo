@@ -1,0 +1,90 @@
+import streamlit as st
+from engine import read, run, plan
+
+st.set_page_config(page_title="Twofold | CEO",page_icon="💞",layout="wide")
+st.markdown("""<style>.stApp{background:#fff9f6;color:#442437}h1,h2,h3{font-family:Georgia!important}
+[data-testid=stMetric]{background:white;border:1px solid #f2d6dd;padding:16px;border-radius:18px}
+[data-testid=stMetricValue]{color:#ad315a}</style>""",unsafe_allow_html=True)
+st.caption("T W O F O L D    /    CEO BRIEFING")
+st.title("Twofold  ♥  Match insights")
+f=st.sidebar.file_uploader("Upload Marriage_Data.xlsx",type="xlsx")
+if not f:
+    st.info("Open the sidebar and upload the original workbook to begin.")
+    st.stop()
+@st.cache_data(show_spinner=False,ttl=600)
+def load_data(data):
+    import io
+    return read(io.BytesIO(data))
+try: data=load_data(f.getvalue())
+except Exception:
+    st.error("Check the Data sheet, 13 original columns and complete binary outcomes.")
+    st.stop()
+segment=st.sidebar.selectbox("Both partners under 35?",["All","Yes","No"])
+d=data if segment=="All" else data[data.BothUnder35==segment]
+if d.empty: st.stop()
+st.caption(f"Course workbook · Both under 35: {segment} · One row per couple. The workbook includes revised occupations and incomes.")
+for col,label,v in zip(st.columns(4),["Couples","Successful","Success rate","Mean dating time"],[f"{len(d):,}",f"{d.Success.sum():,}",f"{d.Success.mean():.1%}",f"{d.DateMth.mean():.1f} mo"]):
+    col.metric(label,v)
+a,b=st.columns(2)
+for col,g,title,color in [(a,"DatingBand","Success by months dating","#bc4268"),(b,"Religion","Success by religious affiliation","#785483")]:
+    with col:
+        st.subheader(title)
+        t=run(d,dict(group=g,metric="Success",filters=[]))
+        st.bar_chart(t["Rate %"],color=color,height=205,sort=False,y_label="Success (%)")
+        st.caption(" · ".join(f"{i}  {r['Rate %']:.1f}% (n={int(r.Pairs)})" for i,r in t.iterrows()))
+s=d[d.Success==1]
+if len(s):
+    st.info(f"👫  Successful couples · average ages {s.AgeF.mean():.1f} (woman) and {s.AgeM.mean():.1f} (man) · {s.DateMth.mean():.1f} months dating. Illustration only.")
+st.caption("None = neither affiliated. Success = records marked 1 ÷ couples. Dating time is retrospective. Associations cannot establish causes.")
+ask,lab=st.tabs(["♥  Ask Twofold","♡  Conversation lab"])
+with ask:
+    st.write("Try “How does success vary by dating band?” or “Compare success for both under 35 versus the rest.” Use All for the second question.")
+    key=st.sidebar.text_input("OpenAI API key",type="password")
+    state=st.session_state
+    state.setdefault("calls",0)
+    st.sidebar.caption(f"{state.calls}/10 attempts this session · refresh resets this limit. Only the question and schema with category names go to OpenAI. Omit personal details.")
+    with st.form("ask"):
+        q=st.text_input("What would you like to investigate?",max_chars=350)
+        send=st.form_submit_button("Analyze ♥",type="primary")
+    if send and q.strip():
+        if not key or state.calls>=10:
+            st.warning("Enter a key and check the session limit.")
+        else:
+            state.calls+=1
+            try:
+                p,tokens=plan(d,q,key)
+                st.caption(f"{tokens} tokens · Check the interpretation below before acting.")
+                if "missing" in p:
+                    st.warning("Unsupported question. Model explanation follows.")
+                    st.text(str(p["missing"]))
+                else:
+                    result=run(d,p)
+                    st.json(p)
+                    st.dataframe(result)
+                    st.caption("All listed filters apply together. Rate = 100 × successful / pairs within each group. Means use all filtered rows per group. Gaps are absolute. Income is annual KRW, height cm, age years, DateMth months.")
+                    if p["group"]=="Success" or any(x[0]=="Success" for x in p["filters"]):
+                        st.write("Outcome defines these samples. Compare their characteristics only. Remove outcome restrictions to assess success rates.")
+                    elif p["metric"]!="Success":
+                        st.write(f"Compare the mean {p['metric']} with the median before setting benchmarks. A few extremes can shift the average.")
+                    elif len(result)>1:
+                        spread=result["Rate %"].max()-result["Rate %"].min()
+                        st.write(f"Observed range spans {spread:.2f} percentage points. "+("Pilot outreach across both cohorts and compare acquisition cost and retention before shifting budget." if p["group"]=="BothUnder35" else "Test voluntary timeline check-ins and track second dates. Dating duration cannot be known at introduction." if p["group"]=="DatingBand" else "Check whether differences persist within age bands before changing matching policy. Avoid excluding groups."))
+                    else:
+                        st.write(f"Use {result.iloc[0]['Rate %']:.2f}% as a historical benchmark for these {int(result.Pairs.sum())} pairs. Compare a new pilot using the same outcome definition.")
+                    if result["Rate %"].isin([0,100]).any(): st.warning("Extreme rates may reflect how this teaching file was built. Validate on new records before acting.")
+                    if result.Pairs.min()<30: st.warning("At least one group has fewer than 30 couples. Treat estimates as exploratory.")
+            except (ValueError,TypeError,KeyError,IndexError):
+                st.warning("Invalid plan, no matches or too many groups. Try one comparison with exact category names.")
+            except Exception:
+                st.error("API request failed. Check key, model access, connection and remaining credit.")
+    st.caption("Missing from history: intent, personality, rejection feedback, marketing spend, churn and the precise success criteria. These marriages cannot measure signup conversion.")
+with lab:
+    st.subheader("Two voices, one timeline")
+    st.write("Hypothetical inputs only. No link to historical outcomes or API calls.")
+    choices=[]
+    for col,name in zip(st.columns(2),["Partner A","Partner B"]):
+        col.write(name)
+        choices.append([col.selectbox(label,options,key=name+label) for label,options in [("Marriage timeline",["Exploring","Within 6 months","6–24 months","Later"]),("Social style",["Quiet","Flexible","Outgoing"]),("Children",["Undecided","Yes","No"])]])
+    for i,topic in enumerate(["timing","social energy","family plans"]):
+        if choices[0][i]!=choices[1][i]: st.write(f"Discuss {topic} together. What feels flexible and what feels essential?")
+    if choices[0]==choices[1]: st.write("Same selections. Ask each person what those answers mean before assuming alignment.")
