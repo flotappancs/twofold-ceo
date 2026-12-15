@@ -38,7 +38,27 @@ if len(s):
 st.caption("None = neither affiliated. Success = records marked 1 ÷ couples. Dating time is retrospective. Associations cannot establish causes.")
 ask,lab=st.tabs(["♥  Ask Twofold","♡  Conversation lab"])
 with ask:
-    st.write("Try “How does success vary by dating band?” or “Compare success for both under 35 versus the rest.” Use All for the second question.")
+    import re
+    def local_plan(question):
+        words=" ".join(re.findall(r"[a-z0-9]+",question.lower()))
+        if any(w in words.split() for w in ["personality","urgency","mbti"]):
+            return {"missing":"The workbook has no personality or urgency measurements. Collect voluntary responses from both partners and link them to later outcomes before testing compatibility."}
+        if re.search(r"([0-9]|income|gender|men|women|job|education|religion|average|median|age gap)",words.replace("under 35","").replace("bothunder35","")):
+            return None
+        if "under 35" in words or "bothunder35" in words:
+            if not any(x in words for x in ["rest","remaining","other","versus"," vs "]): return None
+            g="BothUnder35"
+        elif any(x in words for x in ["dating duration","dating band","datingband","months dating","months of dating","dating time","how long"]) and "success" in words:
+            g="DatingBand"
+        else:
+            return None
+        return dict(group=g,metric="Success",filters=[])
+
+    st.write("Choose a workbook question or type your own. The three examples run without an API key.")
+    quick=None
+    for example in ["How does marriage success vary by dating duration?", "Compare couples where both partners are under 35 with the remaining couples.", "Does personality compatibility influence marriage success?"]:
+        if st.button(example):
+            quick=example
     key=st.sidebar.text_input("OpenAI API key",type="password")
     state=st.session_state
     state.setdefault("calls",0)
@@ -46,20 +66,32 @@ with ask:
     with st.form("ask"):
         q=st.text_input("What would you like to investigate?",max_chars=350)
         send=st.form_submit_button("Analyze ♥",type="primary")
+    if quick:
+        q,send=quick,True
     if send and q.strip():
-        if not key or state.calls>=10:
-            st.warning("Enter a key and check the session limit.")
+        local=local_plan(q)
+        if not local and (not key.strip() or state.calls>=10):
+            st.warning("For custom questions enter an OpenAI API key in the sidebar." if not key.strip() else "Session limit reached. The workbook buttons still work.")
         else:
-            state.calls+=1
+
             try:
-                p,tokens=plan(d,q,key)
+                if local:
+                    p,tokens=local,0
+                    st.caption("Workbook analysis · no API call")
+                else:
+                    state.calls+=1
+                    p,tokens=plan(d,q,key.strip())
                 st.caption(f"{tokens} tokens · Check the interpretation below before acting.")
                 if "missing" in p:
-                    st.warning("Unsupported question. Model explanation follows.")
+                    st.warning("Insufficient data")
                     st.text(str(p["missing"]))
                 else:
-                    result=run(d,p)
-                    st.json(p)
+                    source=d
+                    if p["group"]=="BothUnder35":
+                        source=data
+                        st.caption("Comparison uses all couples regardless of the sidebar age filter. No means at least one partner was 35 or older.")
+                    result=run(source,p)
+                    with st.expander("Calculation settings"): st.json(p)
                     st.dataframe(result)
                     st.caption("All listed filters apply together. Rate = 100 × successful / pairs within each group. Means use all filtered rows per group. Gaps are absolute. Income is annual KRW, height cm, age years, DateMth months.")
                     if p["group"]=="Success" or any(x[0]=="Success" for x in p["filters"]):
@@ -75,8 +107,8 @@ with ask:
                     if result.Pairs.min()<30: st.warning("At least one group has fewer than 30 couples. Treat estimates as exploratory.")
             except (ValueError,TypeError,KeyError,IndexError):
                 st.warning("Invalid plan, no matches or too many groups. Try one comparison with exact category names.")
-            except Exception:
-                st.error("API request failed. Check key, model access, connection and remaining credit.")
+            except Exception as exc:
+                st.error({401:"OpenAI rejected the API key. Check the key in the sidebar.",403:"This project lacks access to the requested model.",404:"Model unavailable. Check access to gpt-4o-mini.",429:"OpenAI reports a usage or rate limit. Check remaining credits before retrying."}.get(getattr(exc,"status_code",0),f"Analysis failed ({type(exc).__name__}). Try a workbook button."))
     st.caption("Missing from history: intent, personality, rejection feedback, marketing spend, churn and the precise success criteria. These marriages cannot measure signup conversion.")
 with lab:
     st.subheader("Two voices, one timeline")
