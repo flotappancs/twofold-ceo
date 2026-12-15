@@ -43,6 +43,10 @@ with ask:
         words=" ".join(re.findall(r"[a-z0-9]+",question.lower()))
         if any(w in words.split() for w in ["personality","urgency","mbti"]):
             return {"missing":"The workbook has no personality or urgency measurements. Collect voluntary responses from both partners and link them to later outcomes before testing compatibility."}
+        if re.fullmatch(r"(?:what is the |show (?:me )?(?:the )?)?(?:marriage )?success rates? (?:for each|by|across) (?:female|women s|women) (?:occupations?|jobs?|professions?)",words) or words=="which female occupations have the highest marriage success rates and which occupational groups should we prioritize for customer acquisition":
+            return dict(group="JobF",metric="Success",filters=[])
+        if re.fullmatch(r"(?:how does the |compare (?:the )?|what is the )?(?:average|mean) age (?:gap|difference)(?: between partners)?(?: compare)? (?:in|for|by|between) (?:successful (?:and|vs|versus) unsuccessful (?:marriages|couples)|success|outcome)",words):
+            return dict(group="Success",metric="AgeGap",filters=[])
         if re.search(r"([0-9]|income|gender|men|women|job|education|religion|average|median|age gap)",words.replace("under 35","").replace("bothunder35","")):
             return None
         if "under 35" in words or "bothunder35" in words:
@@ -74,6 +78,7 @@ with ask:
             st.warning("For custom questions enter an OpenAI API key in the sidebar." if not key.strip() else "Session limit reached. The workbook buttons still work.")
         else:
 
+            p=None
             try:
                 if local:
                     p,tokens=local,0
@@ -90,23 +95,46 @@ with ask:
                     if p["group"]=="BothUnder35":
                         source=data
                         st.caption("Comparison uses all couples regardless of the sidebar age filter. No means at least one partner was 35 or older.")
+                    if p.get("filters")==[] and p.get("group") in source.columns and source[p["group"]].nunique()>60:
+                        st.warning("More than 60 groups. Choose a broader category such as DatingBand.")
+                        st.stop()
                     result=run(source,p)
-                    with st.expander("Calculation settings"): st.json(p)
-                    st.dataframe(result)
-                    st.caption("All listed filters apply together. Rate = 100 × successful / pairs within each group. Means use all filtered rows per group. Gaps are absolute. Income is annual KRW, height cm, age years, DateMth months.")
-                    if p["group"]=="Success" or any(x[0]=="Success" for x in p["filters"]):
-                        st.write("Outcome defines these samples. Compare their characteristics only. Remove outcome restrictions to assess success rates.")
-                    elif p["metric"]!="Success":
-                        st.write(f"Compare the mean {p['metric']} with the median before setting benchmarks. A few extremes can shift the average.")
-                    elif len(result)>1:
-                        spread=result["Rate %"].max()-result["Rate %"].min()
-                        st.write(f"Observed range spans {spread:.2f} percentage points. "+("Pilot outreach across both cohorts and compare acquisition cost and retention before shifting budget." if p["group"]=="BothUnder35" else "Test voluntary timeline check-ins and track second dates. Dating duration cannot be known at introduction." if p["group"]=="DatingBand" else "Check whether differences persist within age bands before changing matching policy. Avoid excluding groups."))
+                    if p["group"]=="JobF" and p["metric"]=="Success":
+                        result=result.sort_values("Rate %",ascending=False)
+                        st.write("Female occupation · ranked by observed success. Check group sizes and test acquisition cost and retention before targeting a profession.")
+                    if p["group"]=="Success" and p["metric"]=="AgeGap":
+                        result=result[["Pairs","Mean AgeGap"]].rename(index={0:"Unsuccessful",1:"Successful"},columns={"Mean AgeGap":"Mean absolute age gap (years)"})
+                        st.dataframe(result)
+                        st.write("For each couple, take the absolute difference in ages. Average those differences separately for each outcome.")
+                        if len(result)==2:
+                            delta=abs(result.iloc[0,1]-result.iloc[1,1])
+                            st.write(f"The displayed means differ by {delta:.2f} years. Check the full distribution before considering an age-gap rule.")
+                        else:
+                            st.warning("Only one outcome is present. Set the sidebar filter to All.")
+                        continue_render=False
                     else:
-                        st.write(f"Use {result.iloc[0]['Rate %']:.2f}% as a historical benchmark for these {int(result.Pairs.sum())} pairs. Compare a new pilot using the same outcome definition.")
-                    if result["Rate %"].isin([0,100]).any(): st.warning("Extreme rates may reflect how this teaching file was built. Validate on new records before acting.")
-                    if result.Pairs.min()<30: st.warning("At least one group has fewer than 30 couples. Treat estimates as exploratory.")
+                        continue_render=True
+                    if continue_render:
+                        with st.expander("Calculation settings"): st.json(p)
+                        st.dataframe(result)
+                        st.caption("All listed filters apply together. Rate = 100 × successful / pairs within each group. Means use all filtered rows per group. Gaps are absolute. Income is annual KRW, height cm, age years, DateMth months.")
+                        if p["group"]=="Success" or any(x[0]=="Success" for x in p["filters"]):
+                            st.write("Outcome defines these samples. Compare their characteristics only. Remove outcome restrictions to assess success rates.")
+                        elif p["metric"]!="Success":
+                            st.write(f"Compare the mean {p['metric']} with the median before setting benchmarks. A few extremes can shift the average.")
+                        elif len(result)>1:
+                            spread=result["Rate %"].max()-result["Rate %"].min()
+                            st.write(f"Observed range spans {spread:.2f} percentage points. "+("Pilot outreach across both cohorts and compare acquisition cost and retention before shifting budget." if p["group"]=="BothUnder35" else "Test voluntary timeline check-ins and track second dates. Dating duration cannot be known at introduction." if p["group"]=="DatingBand" else "Check whether differences persist within age bands before changing matching policy. Avoid excluding groups."))
+                        else:
+                            st.write(f"Use {result.iloc[0]['Rate %']:.2f}% as a historical benchmark for these {int(result.Pairs.sum())} pairs. Compare a new pilot using the same outcome definition.")
+                        if result["Rate %"].isin([0,100]).any(): st.warning("Extreme rates may reflect how this teaching file was built. Validate on new records before acting.")
+                        if result.Pairs.min()<30: st.warning("At least one group has fewer than 30 couples. Treat estimates as exploratory.")
             except (ValueError,TypeError,KeyError,IndexError):
-                st.warning("Invalid plan, no matches or too many groups. Try one comparison with exact category names.")
+                if isinstance(p,dict) and p.get("filters"):
+                    st.warning("The proposed filters could not be applied or returned no rows. Check the filters below and try removing one.")
+                    st.json(p)
+                else:
+                    st.warning("The analysis request could not be interpreted. Ask for one grouping and one measure, such as success rate by female occupation.")
             except Exception as exc:
                 st.error({401:"OpenAI rejected the API key. Check the key in the sidebar.",403:"This project lacks access to the requested model.",404:"Model unavailable. Check access to gpt-4o-mini.",429:"OpenAI reports a usage or rate limit. Check remaining credits before retrying."}.get(getattr(exc,"status_code",0),f"Analysis failed ({type(exc).__name__}). Try a workbook button."))
     st.caption("Missing from history: intent, personality, rejection feedback, marketing spend, churn and the precise success criteria. These marriages cannot measure signup conversion.")
