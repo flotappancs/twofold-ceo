@@ -47,6 +47,10 @@ with ask:
             return dict(group="JobF",metric="Success",filters=[])
         if re.fullmatch(r"(?:how does the |compare (?:the )?|what is the )?(?:average|mean) age (?:gap|difference)(?: between partners)?(?: compare)? (?:in|for|by|between) (?:successful (?:and|vs|versus) unsuccessful (?:marriages|couples)|success|outcome)",words):
             return dict(group="Success",metric="AgeGap",filters=[])
+        if ("income" in words and re.search(r"\b(gaps?|differences?|similar|different|disparities)\b",words)
+                and re.search(r"\b(success|successful|succeed|prioritize)\b",words)
+                and not re.search(r"\d|\b(age|religion|job|education|dating|under|over|women|men|average|median)\b",words)):
+            return dict(group="IncomeBand",metric="Success",filters=[])
         if re.search(r"([0-9]|income|gender|men|women|job|education|religion|average|median|age gap)",words.replace("under 35","").replace("bothunder35","")):
             return None
         if "under 35" in words or "bothunder35" in words:
@@ -92,6 +96,11 @@ with ask:
                     st.text(str(p["missing"]))
                 else:
                     source=d
+                    if p["group"]=="IncomeBand":
+                        cutoff=data.IncomeGap.median()
+                        source=d.assign(IncomeBand=d.IncomeGap.le(cutoff).map({True:"Smaller gap",False:"Larger gap"}))
+                        st.subheader("Does earning a similar amount matter?")
+                        st.caption(f"Absolute difference between annual incomes in KRW. Smaller gaps are at or below the full workbook median of ₩{cutoff:,.0f}. Larger gaps are above it. The sidebar filter applies to the results.")
                     if p["group"]=="BothUnder35":
                         source=data
                         st.caption("Comparison uses all couples regardless of the sidebar age filter. No means at least one partner was 35 or older.")
@@ -102,7 +111,19 @@ with ask:
                     if p["group"]=="JobF" and p["metric"]=="Success":
                         result=result.sort_values("Rate %",ascending=False)
                         st.write("Female occupation · ranked by observed success. Check group sizes and test acquisition cost and retention before targeting a profession.")
-                    if p["group"]=="Success" and p["metric"]=="AgeGap":
+                    if p["group"]=="IncomeBand":
+                        result=result.rename_axis("Annual income gap").sort_index(ascending=False)
+                        st.dataframe(result)
+                        st.caption("Success rate = successful couples divided by all couples in each group × 100.")
+                        if len(result)==2:
+                            diff=result.loc["Smaller gap","Rate %"]-result.loc["Larger gap","Rate %"]
+                            leader="Smaller" if diff>0 else "Larger"
+                            st.write(f"{leader} gaps have a {abs(diff):.2f} percentage point advantage in the displayed rates." if diff else "The displayed rates are equal.")
+                            st.write("Keep income similarity optional. Compare couples of similar ages and combined incomes before changing matching rules. The course workbook uses revised pay figures and cannot establish cause.")
+                        else:
+                            st.warning("Only one group remains. Set the age filter to All.")
+                        continue_render=False
+                    elif p["group"]=="Success" and p["metric"]=="AgeGap":
                         result=result[["Pairs","Mean AgeGap"]].rename(index={0:"Unsuccessful",1:"Successful"},columns={"Mean AgeGap":"Mean absolute age gap (years)"})
                         st.dataframe(result)
                         st.write("For each couple, take the absolute difference in ages. Average those differences separately for each outcome.")
